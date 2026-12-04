@@ -146,6 +146,7 @@ type RawRecord = Record<string, unknown>;
 
 const CONFIG_URL = "https://thao-uph-default-rtdb.asia-southeast1.firebasedatabase.app/hidden_products/volume_products.json";
 const CATALOG_URL = "https://thao-uph-default-rtdb.asia-southeast1.firebasedatabase.app/product_catalog.json";
+const NAMES_URL = "https://thao-uph-default-rtdb.asia-southeast1.firebasedatabase.app/hidden_products/volume_product_names.json";
 const PRECOMPUTED_AGG_URL = "https://thao-uph-default-rtdb.asia-southeast1.firebasedatabase.app/hidden_products/volume_sales_agg.json";
 
 function normalizeCode(value: unknown): string {
@@ -333,6 +334,7 @@ function extractRows(response: unknown): RawRecord[] {
   imports: [CommonModule, FormsModule],
   styles: [
     ":host .table thead th { background: #0d472b !important; color: #ffffff !important; text-align: center; font-weight: 600; }",
+    ":host .overview-pct-badge { color: #fff !important; font-weight: 700; letter-spacing: 0.2px; }",
     ":host .table thead th .text-secondary { color: rgba(255, 255, 255, 0.78) !important; }",
     ":host .table thead tr:last-child th { white-space: nowrap; }",
   ],
@@ -716,7 +718,7 @@ function extractRows(response: unknown): RawRecord[] {
                 <td class="text-end">{{ fmtQty(projectedQty(product)) }}</td>
                 <td class="text-end">
                   <ng-container *ngIf="projectedPct(product) as pp">
-                    <span class="badge" [class.bg-success]="pp >= 100" [class.bg-danger]="pp < 100">{{ fmtPct(pp) }}</span>
+                    <span class="badge overview-pct-badge" [class.bg-success]="pp >= 100" [class.bg-danger]="pp < 100">{{ fmtPct(pp) }}</span>
                   </ng-container>
                   <span *ngIf="projectedPct(product) === null" class="text-secondary">—</span>
                 </td>
@@ -1495,6 +1497,28 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
       visit(data, 0);
     } catch {
       // Không tra được tên thì hiển thị mã — không chặn trang.
+    }
+    // Thao chưa có node product_catalog trên Firebase: nếu vẫn còn mã thiếu
+    // tên, tra tiếp bảng tên dự phòng ở hidden_products/volume_product_names
+    // (map { mã: tên }) — sales names vẫn thắng vì chỉ điền mã còn thiếu.
+    const stillMissing = this.configItems
+      .map((item) => item.code)
+      .filter((code) => !this.productNames.has(code));
+    if (stillMissing.length) {
+      try {
+        const response = await fetch(NAMES_URL, { cache: "no-store" });
+        const map = (await response.json()) as Record<string, unknown> | null;
+        if (map && typeof map === "object") {
+          for (const code of stillMissing) {
+            const name = String(map[code] || "").trim();
+            if (name) {
+              this.productNames.set(code, name);
+            }
+          }
+        }
+      } catch {
+        // Không tra được tên thì hiển thị mã — không chặn trang.
+      }
     }
   }
 

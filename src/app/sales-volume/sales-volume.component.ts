@@ -63,6 +63,17 @@ interface CalcLine {
   divided: boolean;
 }
 
+/** Một dòng hóa đơn gốc trong modal chi tiết — để đối chiếu số tổng hợp. */
+interface InvoiceLineView {
+  sortKey: string;
+  dateText: string;
+  seller: string;
+  qty: number;
+  unit: string;
+  converted: number;
+  amount: number;
+}
+
 interface ShopCalc {
   shopCode: string;
   shopName: string;
@@ -393,6 +404,50 @@ function extractRows(response: unknown): RawRecord[] {
                     </li>
                   </ul>
                 </div>
+                <div class="mt-2">
+                  <button type="button" class="btn btn-sm btn-outline-secondary" (click)="toggleInvoiceLines(calc)">
+                    {{ invoiceLinesShop === calc.shopCode ? "Ẩn từng dòng hóa đơn" : "Xem từng dòng hóa đơn gốc" }}
+                  </button>
+                  <div *ngIf="invoiceLinesShop === calc.shopCode" class="mt-2">
+                    <div *ngIf="invoiceLinesLoading" class="text-secondary small">Đang tải hóa đơn gốc của {{ shopLabel(calc.shopCode) }}…</div>
+                    <div *ngIf="!invoiceLinesLoading && invoiceLinesError" class="text-danger small">{{ invoiceLinesError }}</div>
+                    <ng-container *ngIf="!invoiceLinesLoading && !invoiceLinesError">
+                      <div class="table-responsive">
+                        <table class="table table-sm mb-1">
+                          <thead>
+                            <tr>
+                              <th>Ngày</th>
+                              <th>Nhân viên</th>
+                              <th class="text-end">SL</th>
+                              <th>ĐVT</th>
+                              <th class="text-end">Quy đổi</th>
+                              <th class="text-end">Thành tiền</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <tr *ngFor="let line of visibleInvoiceLines()">
+                              <td class="text-nowrap">{{ line.dateText }}</td>
+                              <td>{{ line.seller }}</td>
+                              <td class="text-end">{{ fmtQty(line.qty) }}</td>
+                              <td>{{ line.unit }}</td>
+                              <td class="text-end">{{ fmtQty(line.converted) }} {{ detailItem.unit }}</td>
+                              <td class="text-end">{{ fmtMoney(line.amount) }}</td>
+                            </tr>
+                            <tr *ngIf="!invoiceLines.length">
+                              <td colspan="6" class="text-secondary">Không có dòng hóa đơn nào của mã này ở nhà thuốc này trong tháng.</td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                      <div *ngIf="invoiceLines.length > 300" class="small text-secondary">Chỉ hiện 300 dòng đầu trong {{ invoiceLines.length }} dòng — tổng cộng bên dưới vẫn tính đủ.</div>
+                      <div *ngIf="invoiceLines.length" class="small">
+                        Cộng {{ invoiceLines.length }} dòng → quy đổi <strong>{{ fmtQty(invoiceLinesTotal) }} {{ detailItem.unit }}</strong>
+                        <span *ngIf="invoiceLinesMatch(calc)" class="text-success">· ✓ Khớp với thực đạt của {{ shopLabel(calc.shopCode) }} ở trên</span>
+                        <span *ngIf="!invoiceLinesMatch(calc)" class="text-danger">· Chưa khớp với thực đạt ở trên — dữ liệu gốc có thể vừa được đồng bộ thêm, chị bấm Tải lại trang để cập nhật</span>
+                      </div>
+                    </ng-container>
+                  </div>
+                </div>
               </div>
             </div>
             <div class="modal-footer">
@@ -472,8 +527,11 @@ function extractRows(response: unknown): RawRecord[] {
         </div>
       </div>
 
-      <!-- Hai tab: Nhà thuốc / Nhân viên, cùng một khung bảng như file Excel theo dõi khoán -->
+      <!-- Các tab: Tổng quan / Nhà thuốc / Nhân viên / Nhập liệu -->
       <ul *ngIf="configLoaded" class="nav nav-tabs mb-2">
+        <li class="nav-item">
+          <button type="button" class="nav-link" [class.active]="activeTab === 'overview'" (click)="setTab('overview')">Tổng quan</button>
+        </li>
         <li class="nav-item">
           <button type="button" class="nav-link" [class.active]="activeTab === 'shops'" (click)="setTab('shops')">Nhà thuốc</button>
         </li>
@@ -485,11 +543,11 @@ function extractRows(response: unknown): RawRecord[] {
         </li>
       </ul>
       <p *ngIf="configLoaded && configItems.length" class="text-secondary small mb-3">
-        Tỉ trọng = thực đạt ÷ số khoán. Ở tab Nhân viên, tỉ trọng của nhân viên tính trên số khoán của nhà thuốc. Bấm vào một dòng sản phẩm để xem chi tiết phép tính. Dùng tab Nhập liệu để thêm mã sản phẩm và đặt số khoán.
+        Tỉ trọng = thực đạt ÷ số khoán. Ở tab Tổng quan, Dự kiến = đã bán ÷ số ngày đã qua × tổng số ngày của tháng, Cần/ngày = còn thiếu ÷ số ngày còn lại. Ở tab Nhân viên, tỉ trọng của nhân viên tính trên số khoán của nhà thuốc. Bấm vào một dòng sản phẩm để xem chi tiết phép tính. Dùng tab Nhập liệu để thêm mã sản phẩm và đặt số khoán.
       </p>
 
       <div
-        *ngIf="configLoaded && configItems.length && !loading && ((activeTab === 'shops' && !products.length) || (activeTab === 'employees' && !employeeRows.length))"
+        *ngIf="configLoaded && configItems.length && !loading && ((activeTab === 'overview' && !products.length) || (activeTab === 'shops' && !products.length) || (activeTab === 'employees' && !employeeRows.length))"
         class="alert alert-secondary py-2"
       >
         Không có mã nào khớp bộ lọc hiện tại.
@@ -611,6 +669,64 @@ function extractRows(response: unknown): RawRecord[] {
             <option value="DONE">Đã đạt khoán</option>
             <option value="NOQUOTA">Chưa đặt khoán</option>
           </select>
+        </div>
+      </div>
+
+      <!-- Tab Tổng quan: một dòng một mã, số toàn chuỗi kèm dự kiến cuối tháng và nhịp cần bán mỗi ngày -->
+      <div *ngIf="activeTab === 'overview' && products.length" class="card">
+        <div class="table-responsive">
+          <table class="table table-bordered table-sm align-middle mb-0">
+            <thead>
+              <tr>
+                <th style="width: 40px">#</th>
+                <th>Mã SP</th>
+                <th style="min-width: 200px">Tên hàng</th>
+                <th>ĐVT</th>
+                <th class="text-end">Khoán</th>
+                <th class="text-end">Đã bán</th>
+                <th class="text-end">Còn thiếu</th>
+                <th style="min-width: 160px">% Đạt</th>
+                <th class="text-end">Dự kiến</th>
+                <th class="text-end">% Dự kiến</th>
+                <th class="text-end">Cần / ngày</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr *ngFor="let product of products; let i = index" (click)="openDetail(product)" style="cursor: pointer" title="Bấm để xem chi tiết phép tính">
+                <td class="text-secondary">{{ i + 1 }}</td>
+                <td class="text-secondary">{{ product.code }}</td>
+                <td><span class="fw-bold">{{ product.name || product.code }}</span></td>
+                <td class="text-secondary">{{ product.unit }}</td>
+                <td class="text-end">{{ product.totalQuota > 0 ? fmtQty(product.totalQuota) : "—" }}</td>
+                <td class="text-end"><strong>{{ fmtQty(product.totalQty) }}</strong></td>
+                <td class="text-end">
+                  <span *ngIf="product.totalQuota > 0 && product.remaining === 0" class="text-success">✓ Đủ</span>
+                  <span *ngIf="product.remaining > 0">{{ fmtQty(product.remaining) }}</span>
+                  <span *ngIf="product.totalQuota === 0" class="text-secondary">—</span>
+                </td>
+                <td>
+                  <div *ngIf="product.pct !== null" class="d-flex align-items-center gap-2">
+                    <div class="progress flex-grow-1" style="height: 6px">
+                      <div class="progress-bar" [ngClass]="projectedBarClass(product)" [style.width.%]="barWidth(product.pct)"></div>
+                    </div>
+                    <strong>{{ fmtPct(product.pct) }}</strong>
+                  </div>
+                  <span *ngIf="product.pct === null" class="text-secondary">—</span>
+                </td>
+                <td class="text-end">{{ fmtQty(projectedQty(product)) }}</td>
+                <td class="text-end">
+                  <ng-container *ngIf="projectedPct(product) as pp">
+                    <span class="badge" [class.bg-success]="pp >= 100" [class.bg-danger]="pp < 100">{{ fmtPct(pp) }}</span>
+                  </ng-container>
+                  <span *ngIf="projectedPct(product) === null" class="text-secondary">—</span>
+                </td>
+                <td class="text-end">
+                  <ng-container *ngIf="needPerDay(product) as nd">{{ fmtQty(nd) }}</ng-container>
+                  <span *ngIf="needPerDay(product) === null" class="text-secondary">—</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
 
@@ -779,13 +895,18 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
 
   searchText = "";
   statusFilter = "ALL";
-  activeTab: "shops" | "employees" | "form" = "shops";
+  activeTab: "overview" | "shops" | "employees" | "form" = "overview";
   employeeShop = "";
   employeeNames: string[] = [];
   employeeRows: EmployeeRow[] = [];
   detailProduct: ProductView | null = null;
   detailItem: VolumeProductConfig | null = null;
   detailCalcs: ShopCalc[] = [];
+  invoiceLinesShop = "";
+  invoiceLinesLoading = false;
+  invoiceLinesError = "";
+  invoiceLines: InvoiceLineView[] = [];
+  invoiceLinesTotal = 0;
 
   draftItems: DraftItem[] = [];
   newCodesText = "";
@@ -1386,6 +1507,9 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
     }
     this.detailItem = item;
     this.detailProduct = product;
+    this.invoiceLinesShop = "";
+    this.invoiceLines = [];
+    this.invoiceLinesError = "";
     const target = (item.unit || "").trim().toLowerCase();
     const pack = item.packSize && item.packSize > 1 ? item.packSize : 1;
     const convert = (units: Map<string, number>): { lines: CalcLine[]; total: number } => {
@@ -1442,7 +1566,91 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
     this.detailProduct = null;
     this.detailItem = null;
     this.detailCalcs = [];
+    this.invoiceLinesShop = "";
+    this.invoiceLines = [];
+    this.invoiceLinesError = "";
     this.cdr.markForCheck();
+  }
+
+  /** Mở/tắt danh sách từng dòng hóa đơn gốc của một nhà thuốc trong modal chi tiết. */
+  async toggleInvoiceLines(calc: ShopCalc): Promise<void> {
+    if (this.invoiceLinesShop === calc.shopCode) {
+      this.invoiceLinesShop = "";
+      this.cdr.markForCheck();
+      return;
+    }
+    if (!this.detailProduct || !this.detailItem) {
+      return;
+    }
+    const code = this.detailProduct.code;
+    const target = (this.detailItem.unit || "").trim().toLowerCase();
+    const pack = this.detailItem.packSize && this.detailItem.packSize > 1 ? this.detailItem.packSize : 1;
+    this.invoiceLinesShop = calc.shopCode;
+    this.invoiceLinesLoading = true;
+    this.invoiceLinesError = "";
+    this.invoiceLines = [];
+    this.invoiceLinesTotal = 0;
+    this.cdr.markForCheck();
+    try {
+      const response = await fetch(`https://thao-uph-default-rtdb.asia-southeast1.firebasedatabase.app/shops/${calc.shopCode}/upharma_data/sales_report.json`, { cache: "no-store" });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      const rows = extractRows((await response.json()) as unknown);
+      const lines: InvoiceLineView[] = [];
+      let total = 0;
+      for (const row of rows) {
+        if (normalizeCode(pickField(row, ["ProductID", "ProductCode", "Product_ID", "MaSP", "ItemCode", "Code"])) !== code) {
+          continue;
+        }
+        const qty = parseNumericValue(pickField(row, ["Quantity", "Qty", "SL", "SoLuong", "AmountQty"]) || 0);
+        const unit = String(pickField(row, ["UnitOfMeasure", "Unit", "DonViTinh", "UnitName"]) || "").trim();
+        const divided = !!unit && pack > 1 && unit.toLowerCase() !== target;
+        const converted = divided ? qty / pack : qty;
+        total += converted;
+        const rawDate = String(pickField(row, ["OrderDate", "InvoiceDate", "Date", "CreatedDate", "NgayBan"]) || "").trim();
+        lines.push({
+          sortKey: rawDate,
+          dateText: this.formatInvoiceDate(rawDate),
+          seller: String(pickField(row, ["SalesName", "EmployeeName", "StaffName", "SalesStaffName", "UserName", "FullName", "Employee", "EmpName", "SellerName"]) || "").trim() || "Không rõ người bán",
+          qty,
+          unit: unit || "—",
+          converted,
+          amount: parseNumericValue(pickField(row, ["AmountIncludingVAT", "AmountIncludingAdjust", "Amount", "TotalAmount", "ThanhTien"]) || 0),
+        });
+      }
+      lines.sort((a, b) => a.sortKey.localeCompare(b.sortKey));
+      this.invoiceLines = lines;
+      this.invoiceLinesTotal = total;
+    } catch {
+      this.invoiceLinesError = "Không tải được dữ liệu hóa đơn gốc của nhà thuốc này. Chị thử lại sau ít phút.";
+    }
+    this.invoiceLinesLoading = false;
+    this.cdr.markForCheck();
+  }
+
+  invoiceLinesMatch(calc: ShopCalc): boolean {
+    return Math.round(this.invoiceLinesTotal * 10) === Math.round(calc.total * 10);
+  }
+
+  visibleInvoiceLines(): InvoiceLineView[] {
+    return this.invoiceLines.slice(0, 300);
+  }
+
+  formatInvoiceDate(raw: string): string {
+    const text = (raw || "").trim();
+    if (!text) {
+      return "—";
+    }
+    const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/);
+    if (iso) {
+      return `${iso[3]}/${iso[2]} ${iso[4]}:${iso[5]}`;
+    }
+    const vn = text.match(/^(\d{2})\/(\d{2})\/(\d{4})/);
+    if (vn) {
+      return `${vn[1]}/${vn[2]}`;
+    }
+    return text;
   }
 
   // ── Dựng view ────────────────────────────────────────────────────────
@@ -1588,7 +1796,7 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
     this.cdr.markForCheck();
   }
 
-  setTab(tab: "shops" | "employees" | "form"): void {
+  setTab(tab: "overview" | "shops" | "employees" | "form"): void {
     this.activeTab = tab;
     if (tab === "form") {
       this.openDraft();
@@ -1643,5 +1851,57 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
       return 0;
     }
     return Math.max(0, Math.min(100, pct));
+  }
+
+  // ── Tab Tổng quan: dự kiến cuối tháng + nhịp cần bán mỗi ngày ──────────
+
+  monthTotalDays(): number {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  }
+
+  monthElapsedDays(): number {
+    return new Date().getDate();
+  }
+
+  monthRemainingDays(): number {
+    return this.monthTotalDays() - this.monthElapsedDays();
+  }
+
+  /** Dự kiến bán được tới cuối tháng nếu giữ nguyên nhịp bán từ đầu tháng. */
+  projectedQty(product: ProductView): number {
+    const elapsed = Math.max(1, this.monthElapsedDays());
+    return (product.totalQty * this.monthTotalDays()) / elapsed;
+  }
+
+  projectedPct(product: ProductView): number | null {
+    if (product.totalQuota <= 0) {
+      return null;
+    }
+    return (this.projectedQty(product) / product.totalQuota) * 100;
+  }
+
+  /** Còn thiếu ÷ số ngày còn lại; null khi đã đủ hoặc chưa đặt khoán. */
+  needPerDay(product: ProductView): number | null {
+    if (product.totalQuota <= 0 || product.remaining <= 0) {
+      return null;
+    }
+    const remaining = this.monthRemainingDays();
+    return remaining > 0 ? product.remaining / remaining : product.remaining;
+  }
+
+  /** Màu thanh % đạt theo nhịp dự kiến: đủ nhịp (≥100%) xanh, gần đủ (≥90%) vàng, chậm hơn thì đỏ. */
+  projectedBarClass(product: ProductView): string {
+    const pct = this.projectedPct(product);
+    if (pct === null) {
+      return "bg-secondary";
+    }
+    if (pct >= 100) {
+      return "bg-success";
+    }
+    if (pct >= 90) {
+      return "bg-warning";
+    }
+    return "bg-danger";
   }
 }

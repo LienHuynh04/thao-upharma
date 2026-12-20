@@ -630,7 +630,7 @@ function extractRows(response: unknown): RawRecord[] {
                       type="number"
                       class="form-control form-control-sm"
                       min="0"
-                      [placeholder]="item.quota ?? 0"
+                      placeholder="0"
                       [(ngModel)]="item.shopQuotas[shop.ShopCode]"
                     />
                   </td>
@@ -651,7 +651,7 @@ function extractRows(response: unknown): RawRecord[] {
             </button>
             <button type="button" class="btn btn-outline-secondary" (click)="cancelSettings()">Hủy thay đổi</button>
             <span *ngIf="configSavedText" class="text-success small">{{ configSavedText }}</span>
-            <span class="text-secondary small ms-auto">Ô khoán theo shop để trống = dùng khoán chung. Khoán 0 = chưa đặt khoán. Quy đổi = số đơn vị bán lẻ (viên/ống) trong 1 ĐVT khoán — ví dụ H10x10 = 100, H2x7 = 14, L60 = 60; để 1 nếu bán đúng ĐVT khoán.</span>
+            <span class="text-secondary small ms-auto">Ô khoán theo shop để trống = 0, không tính vào tổng khoán (chỉ cộng ô có giá trị; khoán chung không cộng vào bảng). Khoán 0 = chưa đặt khoán. Quy đổi = số đơn vị bán lẻ (viên/ống) trong 1 ĐVT khoán — ví dụ H10x10 = 100, H2x7 = 14, L60 = 60; để 1 nếu bán đúng ĐVT khoán.</span>
           </div>
         </div>
       </div>
@@ -1035,9 +1035,13 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
     return hidden;
   }
 
-  /** Số khoán cả kỳ 2 tháng của một shop (cấu hình lưu khoán 1 tháng). */
+  /**
+   * Số khoán cả kỳ 2 tháng của một shop (cấu hình lưu khoán 1 tháng).
+   * Chỉ cộng giá trị khoán riêng của shop đó: ô để trống = 0, KHÔNG lấy
+   * khoán chung (placeholder) cộng vào.
+   */
   private periodQuota(item: VolumeProductConfig, shopCode: string): number {
-    return (item.shopQuotas?.[shopCode] ?? item.quota ?? 0) * PERIOD_MONTHS;
+    return (item.shopQuotas?.[shopCode] ?? 0) * PERIOD_MONTHS;
   }
 
   // ── Cấu hình ──────────────────────────────────────────────────────────

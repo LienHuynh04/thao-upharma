@@ -807,6 +807,65 @@ async function run() {
             `[volume_sales_agg] Lỗi tính sẵn (bỏ qua, trang sẽ tự tải từng shop): ${aggError instanceof Error ? aggError.message : String(aggError)}`,
           );
         }
+
+        // Hàng sản lượng tính theo kỳ 2 tháng (tháng trước + tháng này):
+        // tháng trước đã kết thúc nên chỉ tải MỘT lần rồi giữ nguyên — node
+        // volume_sales_agg_prev (tổng hợp) + sales_report_prev từng shop
+        // (dòng hóa đơn gốc cho modal chi tiết). Lượt sau thấy node đã đúng
+        // tháng thì bỏ qua, không gọi API thêm.
+        try {
+          const vnNowPrev = getVietnamTimeComponents(new Date());
+          const prevDate = new Date(vnNowPrev.year, vnNowPrev.month - 1, 1);
+          const prevMonthKey = `${prevDate.getFullYear()}-${prevDate.getMonth() + 1}`;
+          const existingPrev = await db.ref('hidden_products/volume_sales_agg_prev/month').once('value');
+          if (existingPrev.val() !== prevMonthKey) {
+            const pad = (n) => String(n).padStart(2, "0");
+            const prevLastDay = new Date(prevDate.getFullYear(), prevDate.getMonth() + 1, 0).getDate();
+            const timeStart = `${prevDate.getFullYear()}-${pad(prevDate.getMonth() + 1)}-01 00:00:00`;
+            const timeEnd = `${prevDate.getFullYear()}-${pad(prevDate.getMonth() + 1)}-${pad(prevLastDay)} 23:59:59`;
+            console.log(`[volume_sales_agg_prev] Tải bán hàng tháng trước (${prevMonthKey}) cho ${shops.length} nhà thuốc…`);
+            const prevResults = await mapWithConcurrency(shops, SHOP_CONCURRENCY, async (shop) => {
+              const responseData = await requestUpharma("/SalesInvoice/GetReportSalesByShop", {
+                TimeStart: timeStart,
+                TimeEnd: timeEnd,
+                Search: "",
+                PageNumber: 1,
+                NumberRow: 100000,
+                Token: loginData.Token,
+                uPharmaID: String(loginData.UserInfo.uPharmaID),
+                ShopCode: shop.ShopCode,
+                ShopLst: shop.ShopCode,
+              });
+              if (isFailedApiResponse(responseData)) {
+                throw new Error(`Upharma trả về lỗi: ${responseData.RespText || responseData.data?.RespText || "RespCode khác 0"}`);
+              }
+              const rows = extractArray(responseData);
+              await db.ref(`shops/${shop.ShopCode}/upharma_data/sales_report_prev`).set({
+                success: true,
+                resource: 'sales_report_prev',
+                month: prevMonthKey,
+                shop: { ShopCode: shop.ShopCode, ShopName: shop.ShopName },
+                data: rows,
+                fetchedAt: new Date().toISOString(),
+              });
+              return { shopCode: shop.ShopCode, rows };
+            });
+            const builtPrev = buildVolumeSalesAgg(prevResults, prevMonthKey, new Date().toISOString());
+            await db.ref('hidden_products/volume_sales_agg_prev').set({
+              month: builtPrev.month,
+              updatedAt: builtPrev.updatedAt,
+              names: builtPrev.names,
+              agg: builtPrev.agg,
+            });
+            console.log(
+              `[volume_sales_agg_prev] ✅ Đã ghi ${builtPrev.totalRows} dòng bán hàng tháng ${prevMonthKey} (${Object.keys(builtPrev.agg).length} mã).`,
+            );
+          }
+        } catch (prevError) {
+          console.warn(
+            `[volume_sales_agg_prev] Lỗi tải tháng trước (lượt đồng bộ sau thử lại): ${prevError instanceof Error ? prevError.message : String(prevError)}`,
+          );
+        }
       }
     }
 

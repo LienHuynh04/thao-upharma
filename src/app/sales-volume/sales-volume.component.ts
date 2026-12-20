@@ -361,7 +361,7 @@ function extractRows(response: unknown): RawRecord[] {
         </div>
       </div>
       <div class="text-secondary small mb-3">
-        Nguồn: đơn bán hàng đồng bộ trên Firebase — đã bán gồm cả {{ prevMonthLabel }} và {{ monthLabel.toLowerCase() }} (cập nhật hằng giờ); số khoán là khoán cả kỳ 2 tháng. Nhà thuốc đã ẩn ở trang Nhà thuốc không tính vào bảng này.
+        Nguồn: đơn bán hàng đồng bộ trên Firebase — đã bán gồm cả {{ prevMonthLabel }} và {{ monthLabel.toLowerCase() }} (cập nhật hằng giờ); số khoán toàn chuỗi lấy cột Khoán chung ở tab Nhập liệu. Nhà thuốc đã ẩn ở trang Nhà thuốc không tính vào bảng này.
         <span *ngIf="loadedAtText">Dữ liệu lúc {{ loadedAtText }}.</span>
         <span *ngIf="loading && (products.length || employeeRows.length)" class="text-primary">Đang cập nhật dữ liệu mới…</span>
       </div>
@@ -651,7 +651,7 @@ function extractRows(response: unknown): RawRecord[] {
             </button>
             <button type="button" class="btn btn-outline-secondary" (click)="cancelSettings()">Hủy thay đổi</button>
             <span *ngIf="configSavedText" class="text-success small">{{ configSavedText }}</span>
-            <span class="text-secondary small ms-auto">Ô khoán theo shop để trống = 0, không tính vào tổng khoán (chỉ cộng ô có giá trị; khoán chung không cộng vào bảng). Khoán 0 = chưa đặt khoán. Quy đổi = số đơn vị bán lẻ (viên/ống) trong 1 ĐVT khoán — ví dụ H10x10 = 100, H2x7 = 14, L60 = 60; để 1 nếu bán đúng ĐVT khoán.</span>
+            <span class="text-secondary small ms-auto">Ô khoán theo shop để trống = 0. Số khoán toàn chuỗi ở tab Tổng quan lấy cột Khoán chung; khoán từng nhà chỉ dùng cho tab Nhà thuốc / Nhân viên. Khoán 0 = chưa đặt khoán. Quy đổi = số đơn vị bán lẻ (viên/ống) trong 1 ĐVT khoán — ví dụ H10x10 = 100, H2x7 = 14, L60 = 60; để 1 nếu bán đúng ĐVT khoán.</span>
           </div>
         </div>
       </div>
@@ -1899,7 +1899,10 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
       }
       const totalQty = shopViews.reduce((sum, s) => sum + s.qty, 0);
       const totalAmount = shopViews.reduce((sum, s) => sum + s.amount, 0);
-      const totalQuota = shopViews.reduce((sum, s) => sum + s.quota, 0);
+      // Số khoán toàn chuỗi lấy cột "Khoán chung" ở tab Nhập liệu, không
+      // cộng dồn khoán từng nhà (khoán từng nhà chỉ dùng ở tab Nhà thuốc /
+      // Nhân viên). Khoán chung là khoán cả kỳ nên không nhân đôi.
+      const totalQuota = item.quota ?? 0;
       const status: ProductView["status"] = totalQuota <= 0 ? "noquota" : totalQty >= totalQuota ? "done" : "open";
       views.push({
         code: item.code,

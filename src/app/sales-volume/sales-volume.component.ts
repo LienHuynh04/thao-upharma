@@ -6,12 +6,14 @@ import { UpharmaService } from "../upharma.service";
 
 /**
  * Trang "Hàng sản lượng": theo dõi một danh sách mã sản phẩm trọng điểm
- * (cấu hình lưu trên Firebase) so với SỐ KHOÁN của tháng hiện tại.
+ * (cấu hình lưu trên Firebase) so với SỐ KHOÁN của kỳ 2 tháng (tháng trước
+ * + tháng hiện tại — đúng chu kỳ phân bổ khoán 2 tháng trong file Excel).
  *
- * Nguồn số liệu: node `sales_report` đã đồng bộ sẵn trên Firebase (đơn bán
- * hàng từ đầu tháng đến hiện tại, cập nhật hằng giờ) — đọc qua
- * GetReportSalesByShop với _useFirebaseCache giống hệt trang FEFO và bộ
- * báo cáo, KHÔNG gọi API trực tiếp nên không dính lỗi treo API.
+ * Đã bán = tháng trước (node tính sẵn volume_sales_agg_prev, script đồng bộ
+ * ghi một lần khi tháng kết thúc) + tháng hiện tại (volume_sales_agg, cập
+ * nhật hằng giờ). Số khoán lưu trong cấu hình là khoán 1 tháng (phân bổ
+ * 2 tháng ÷ 2); bảng tính nhân đôi thành khoán cả kỳ. Nhà thuốc đã ẩn ở
+ * trang Nhà thuốc (hidden_shops) bị loại khỏi mọi tổng, kể cả số khoán.
  *
  * Cấu hình mã + khoán lưu ở `hidden_products/volume_products` — cây duy
  * nhất RTDB rules cho ghi công khai (cùng chỗ với shop_visibility).
@@ -148,6 +150,10 @@ const CONFIG_URL = "https://thao-uph-default-rtdb.asia-southeast1.firebasedataba
 const CATALOG_URL = "https://thao-uph-default-rtdb.asia-southeast1.firebasedatabase.app/product_catalog.json";
 const NAMES_URL = "https://thao-uph-default-rtdb.asia-southeast1.firebasedatabase.app/hidden_products/volume_product_names.json";
 const PRECOMPUTED_AGG_URL = "https://thao-uph-default-rtdb.asia-southeast1.firebasedatabase.app/hidden_products/volume_sales_agg.json";
+const PRECOMPUTED_AGG_PREV_URL = "https://thao-uph-default-rtdb.asia-southeast1.firebasedatabase.app/hidden_products/volume_sales_agg_prev.json";
+const FIREBASE_DB_URL = "https://thao-uph-default-rtdb.asia-southeast1.firebasedatabase.app";
+/** Kỳ tính sản lượng gồm tháng trước + tháng hiện tại; khoán cấu hình là khoán 1 tháng nên nhân đôi. */
+const PERIOD_MONTHS = 2;
 
 function normalizeCode(value: unknown): string {
   return String(value ?? "").trim().toUpperCase();
@@ -343,8 +349,8 @@ function extractRows(response: unknown): RawRecord[] {
     <div class="container-xl py-3">
       <div class="d-flex flex-wrap align-items-center gap-2 mb-1">
         <h2 class="page-title mb-0">Hàng sản lượng</h2>
-        <span class="badge bg-blue-lt text-blue">{{ monthLabel }}</span>
-        <span class="text-secondary small">Đã qua {{ dayOfMonth }}/{{ daysInMonth }} ngày ({{ monthPct }}% tháng)</span>
+        <span class="badge bg-blue-lt text-blue">{{ periodLabel }}</span>
+        <span class="text-secondary small">Đã qua {{ periodElapsedDays }}/{{ periodTotalDays }} ngày của kỳ 2 tháng ({{ periodPct }}%)</span>
         <div class="ms-auto d-flex gap-2">
           <button type="button" class="btn btn-outline-primary" (click)="loadData(true)" [disabled]="loading">
             <i class="ti ti-refresh me-1"></i>Tải lại
@@ -355,7 +361,7 @@ function extractRows(response: unknown): RawRecord[] {
         </div>
       </div>
       <div class="text-secondary small mb-3">
-        Nguồn: đơn bán hàng đồng bộ trên Firebase (từ đầu tháng đến hiện tại, cập nhật hằng giờ).
+        Nguồn: đơn bán hàng đồng bộ trên Firebase — đã bán gồm cả {{ prevMonthLabel }} và {{ monthLabel.toLowerCase() }} (cập nhật hằng giờ); số khoán là khoán cả kỳ 2 tháng. Nhà thuốc đã ẩn ở trang Nhà thuốc không tính vào bảng này.
         <span *ngIf="loadedAtText">Dữ liệu lúc {{ loadedAtText }}.</span>
         <span *ngIf="loading && (products.length || employeeRows.length)" class="text-primary">Đang cập nhật dữ liệu mới…</span>
       </div>
@@ -365,6 +371,10 @@ function extractRows(response: unknown): RawRecord[] {
         <span>{{ progressText || "Đang tải dữ liệu bán hàng…" }}</span>
       </div>
       <div *ngIf="errorText" class="alert alert-danger py-2" role="alert">{{ errorText }}</div>
+      <div *ngIf="!loading && prevDataMissing" class="alert alert-warning py-2" role="alert">
+        Chưa có dữ liệu bán hàng {{ prevMonthLabel }} trên Firebase — số đã bán bên dưới mới gồm {{ monthLabel.toLowerCase() }}.
+        Dữ liệu {{ prevMonthLabel }} sẽ tự có sau lượt đồng bộ kế tiếp, chị bấm Tải lại sau ít phút.
+      </div>
       <div *ngIf="!loading && failedShops.length" class="alert alert-warning py-2" role="alert">
         Chưa tải được dữ liệu của: <strong>{{ failedShops.join(", ") }}</strong> — tổng số bên dưới chưa gồm các shop này.
         <button type="button" class="btn btn-sm btn-outline-warning ms-2" (click)="loadData(true)">Thử lại</button>
@@ -392,7 +402,7 @@ function extractRows(response: unknown): RawRecord[] {
                     <span *ngIf="line.divided">Bán lẻ: <strong>{{ fmtQty(line.raw) }} {{ line.unit }}</strong> ÷ {{ detailItem.packSize }} = <strong>{{ fmtQty(line.converted) }} {{ detailItem.unit }}</strong></span>
                     <span *ngIf="!line.divided">Bán nguyên: <strong>{{ fmtQty(line.raw) }} {{ line.unit }}</strong> = <strong>{{ fmtQty(line.converted) }} {{ detailItem.unit }}</strong></span>
                   </li>
-                  <li *ngIf="!calc.lines.length" class="py-1 border-bottom text-secondary">Chưa bán được gì trong tháng này.</li>
+                  <li *ngIf="!calc.lines.length" class="py-1 border-bottom text-secondary">Chưa bán được gì trong kỳ này.</li>
                   <li class="py-2">
                     Thực đạt: <strong>{{ fmtQty(calc.total) }} {{ detailItem.unit }}</strong>
                     <span *ngIf="calc.quota > 0"> trên khoán {{ fmtQty(calc.quota) }} {{ detailItem.unit }} → đạt <strong>{{ fmtPct(calc.pct) }}</strong><span *ngIf="calc.remaining > 0" class="text-danger">, còn thiếu {{ fmtQty(calc.remaining) }} {{ detailItem.unit }}</span><span *ngIf="calc.remaining === 0" class="text-success">, đã đủ<span *ngIf="calc.over > 0"> (dư {{ fmtQty(calc.over) }})</span></span></span>
@@ -436,7 +446,7 @@ function extractRows(response: unknown): RawRecord[] {
                               <td class="text-end">{{ fmtMoney(line.amount) }}</td>
                             </tr>
                             <tr *ngIf="!invoiceLines.length">
-                              <td colspan="6" class="text-secondary">Không có dòng hóa đơn nào của mã này ở nhà thuốc này trong tháng.</td>
+                              <td colspan="6" class="text-secondary">Không có dòng hóa đơn nào của mã này ở nhà thuốc này trong kỳ 2 tháng.</td>
                             </tr>
                           </tbody>
                         </table>
@@ -545,7 +555,7 @@ function extractRows(response: unknown): RawRecord[] {
         </li>
       </ul>
       <p *ngIf="configLoaded && configItems.length" class="text-secondary small mb-3">
-        Tỉ trọng = thực đạt ÷ số khoán. Ở tab Tổng quan, Dự kiến = đã bán ÷ số ngày đã qua × tổng số ngày của tháng, Cần/ngày = còn thiếu ÷ số ngày còn lại. Ở tab Nhân viên, tỉ trọng của nhân viên tính trên số khoán của nhà thuốc. Bấm vào một dòng sản phẩm để xem chi tiết phép tính. Dùng tab Nhập liệu để thêm mã sản phẩm và đặt số khoán.
+        Tỉ trọng = thực đạt ÷ số khoán. Ở tab Tổng quan, Dự kiến = đã bán ÷ số ngày đã qua của kỳ × tổng số ngày của kỳ 2 tháng, Cần/ngày = còn thiếu ÷ số ngày còn lại của tháng hiện tại. Ở tab Nhân viên, tỉ trọng của nhân viên tính trên số khoán của nhà thuốc. Bấm vào một dòng sản phẩm để xem chi tiết phép tính. Dùng tab Nhập liệu để thêm mã sản phẩm và đặt số khoán.
       </p>
 
       <div
@@ -557,7 +567,7 @@ function extractRows(response: unknown): RawRecord[] {
 
       <div *ngIf="activeTab === 'form'" class="card mb-3">
         <div class="card-header">
-          <h3 class="card-title">Nhập liệu — mã sản phẩm &amp; số khoán tháng này</h3>
+          <h3 class="card-title">Nhập liệu — mã sản phẩm &amp; số khoán 1 tháng</h3>
         </div>
         <div class="card-body">
           <div class="row g-2 align-items-end mb-3">
@@ -566,7 +576,7 @@ function extractRows(response: unknown): RawRecord[] {
               <input type="file" class="form-control" accept=".xlsx,.xls" (change)="onAllocationFile($event)" />
             </div>
             <div class="col-md-5">
-              <span class="text-secondary small">Khoán tháng hiện tại = phân bổ 2 tháng của từng shop ÷ 2 (làm tròn) — đúng cách file chia theo từng tháng. Quy đổi lấy từ sheet tARGET trong file nếu có. Nhập xong kiểm tra rồi bấm "Lưu thiết lập" để áp dụng.</span>
+              <span class="text-secondary small">Khoán 1 tháng = phân bổ 2 tháng của từng shop ÷ 2 (làm tròn); bảng tính tự nhân đôi thành khoán kỳ 2 tháng (tháng trước + tháng này). Quy đổi lấy từ sheet tARGET trong file nếu có. Nhập xong kiểm tra rồi bấm "Lưu thiết lập" để áp dụng.</span>
             </div>
           </div>
           <div
@@ -927,9 +937,15 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
   configSavedText = "";
 
   monthLabel = "";
+  prevMonthLabel = "";
+  periodLabel = "";
   dayOfMonth = 0;
   daysInMonth = 0;
-  monthPct = 0;
+  periodElapsedDays = 0;
+  periodTotalDays = 0;
+  periodPct = 0;
+  /** Chưa có node bán hàng tháng trước trên Firebase (chờ lượt đồng bộ kế tiếp ghi). */
+  prevDataMissing = false;
 
   /** Tổng hợp bán hàng: code -> shopCode -> agg. Giữ riêng khỏi khoán để sửa khoán không cần tải lại. */
   private salesAgg = new Map<string, Map<string, ShopAgg>>();
@@ -947,8 +963,17 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
     const vnNow = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Ho_Chi_Minh" }));
     this.dayOfMonth = vnNow.getDate();
     this.daysInMonth = new Date(vnNow.getFullYear(), vnNow.getMonth() + 1, 0).getDate();
-    this.monthPct = Math.round((this.dayOfMonth / this.daysInMonth) * 100);
+    const prev = new Date(vnNow.getFullYear(), vnNow.getMonth() - 1, 1);
+    const prevDays = new Date(prev.getFullYear(), prev.getMonth() + 1, 0).getDate();
+    this.periodElapsedDays = prevDays + this.dayOfMonth;
+    this.periodTotalDays = prevDays + this.daysInMonth;
+    this.periodPct = Math.round((this.periodElapsedDays / this.periodTotalDays) * 100);
     this.monthLabel = `Tháng ${vnNow.getMonth() + 1}/${vnNow.getFullYear()}`;
+    this.prevMonthLabel = `tháng ${prev.getMonth() + 1}/${prev.getFullYear()}`;
+    this.periodLabel =
+      prev.getFullYear() === vnNow.getFullYear()
+        ? `Tháng ${prev.getMonth() + 1} + ${vnNow.getMonth() + 1}/${vnNow.getFullYear()}`
+        : `Tháng ${prev.getMonth() + 1}/${prev.getFullYear()} + ${vnNow.getMonth() + 1}/${vnNow.getFullYear()}`;
     document.addEventListener("visibilitychange", this.onVisibility);
     void this.init();
   }
@@ -960,13 +985,59 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
   private async init(): Promise<void> {
     try {
       this.upharmaService.ensureLogin();
-      this.shops = this.upharmaService.getActiveShops().map((s) => ({ ShopCode: s.ShopCode, ShopName: s.ShopName }));
+      const hiddenCodes = await this.loadHiddenShopCodes();
+      this.shops = this.upharmaService
+        .getActiveShops()
+        .filter((s) => !hiddenCodes.has(s.ShopCode))
+        .map((s) => ({ ShopCode: s.ShopCode, ShopName: s.ShopName }));
     } catch (error) {
       this.errorText = error instanceof Error ? error.message : String(error);
       this.cdr.markForCheck();
       return;
     }
     await Promise.all([this.loadConfig(), this.loadData(false)]);
+  }
+
+  /**
+   * Nhà thuốc đã ẩn ở trang Nhà thuốc: localStorage + node hidden_shops/{uPharmaID}
+   * trên Firebase (cùng cách trang Tổng quan lọc). Nhà đã ẩn không tính vào
+   * hàng sản lượng, kể cả số khoán.
+   */
+  private async loadHiddenShopCodes(): Promise<Set<string>> {
+    const session = this.upharmaService.getSession();
+    const uPharmaID = session
+      ? String(session.UserInfo.uPharmaID || "").replace(/[.\#\$\[\]\/]/g, "_")
+      : "default_user";
+    const hidden = new Set<string>();
+    try {
+      const local = localStorage.getItem(`upharma_hidden_shops_${uPharmaID}`);
+      if (local) {
+        for (const code of JSON.parse(local) as string[]) {
+          hidden.add(code);
+        }
+      }
+    } catch {
+      /* localStorage hỏng thì chỉ dựa vào Firebase. */
+    }
+    try {
+      const response = await fetch(`${FIREBASE_DB_URL}/hidden_shops/${uPharmaID}.json`);
+      if (response.ok) {
+        const data = (await response.json()) as Record<string, unknown> | null;
+        if (data && typeof data === "object") {
+          for (const code of Object.keys(data)) {
+            hidden.add(code);
+          }
+        }
+      }
+    } catch {
+      /* Không đọc được Firebase thì dùng danh sách local. */
+    }
+    return hidden;
+  }
+
+  /** Số khoán cả kỳ 2 tháng của một shop (cấu hình lưu khoán 1 tháng). */
+  private periodQuota(item: VolumeProductConfig, shopCode: string): number {
+    return (item.shopQuotas?.[shopCode] ?? item.quota ?? 0) * PERIOD_MONTHS;
   }
 
   // ── Cấu hình ──────────────────────────────────────────────────────────
@@ -1248,6 +1319,7 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
     this.loading = true;
     this.errorText = "";
     this.failedShops = [];
+    this.prevDataMissing = false;
     this.progressText = "Đang tải dữ liệu bán hàng…";
     // Có cache của tháng này thì dựng bảng ngay từ cache; số liệu mới tải xong sẽ thay vào.
     if (this.applyAggCache()) {
@@ -1281,6 +1353,21 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
             }
             const json = (await response.json()) as unknown;
             const rows = extractRows(json);
+            // Tháng trước nằm ở node sales_report_prev (script đồng bộ ghi
+            // một lần khi tháng kết thúc); chưa có thì ghi nhận thiếu.
+            try {
+              const prevResponse = await fetch(
+                `https://thao-uph-default-rtdb.asia-southeast1.firebasedatabase.app/shops/${shop.ShopCode}/upharma_data/sales_report_prev.json`,
+              );
+              const prevJson = prevResponse.ok ? ((await prevResponse.json()) as { month?: string } | null) : null;
+              if (prevJson && prevJson.month === this.prevMonthKey()) {
+                rows.push(...extractRows(prevJson));
+              } else {
+                this.prevDataMissing = true;
+              }
+            } catch {
+              this.prevDataMissing = true;
+            }
             for (const row of rows) {
               const code = normalizeCode(pickField(row, ["ProductID", "ProductCode", "Product_ID", "MaSP", "ItemCode", "Code"]));
               if (!code) {
@@ -1339,11 +1426,46 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
     }
   }
 
-  private static readonly AGG_CACHE_KEY = "hang-san-luong-agg-v1";
+  private static readonly AGG_CACHE_KEY = "hang-san-luong-agg-v2";
 
   private monthKeyNow(): string {
     const now = new Date();
     return `${now.getFullYear()}-${now.getMonth() + 1}`;
+  }
+
+  private prevMonthKey(): string {
+    const prev = new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1);
+    return `${prev.getFullYear()}-${prev.getMonth() + 1}`;
+  }
+
+  /** Cộng dồn một bản tổng hợp (tháng trước) vào bản đang có (tháng hiện tại). */
+  private mergeAggInto(target: Map<string, Map<string, ShopAgg>>, extra: Map<string, Map<string, ShopAgg>>): void {
+    for (const [code, byShop] of extra) {
+      let targetByShop = target.get(code);
+      if (!targetByShop) {
+        targetByShop = new Map();
+        target.set(code, targetByShop);
+      }
+      for (const [shop, value] of byShop) {
+        let shopAgg = targetByShop.get(shop);
+        if (!shopAgg) {
+          shopAgg = { units: new Map(), amount: 0, employees: new Map() };
+          targetByShop.set(shop, shopAgg);
+        }
+        for (const [unit, qty] of value.units) {
+          addUnit(shopAgg.units, unit, qty);
+        }
+        shopAgg.amount += value.amount;
+        for (const [name, emp] of value.employees) {
+          const targetEmp = shopAgg.employees.get(name) || { units: new Map<string, number>(), amount: 0 };
+          for (const [unit, qty] of emp.units) {
+            addUnit(targetEmp.units, unit, qty);
+          }
+          targetEmp.amount += emp.amount;
+          shopAgg.employees.set(name, targetEmp);
+        }
+      }
+    }
   }
 
   /** Khôi phục phần tổng hợp đã lưu của tháng này để bảng hiện ngay khi mở trang. */
@@ -1397,7 +1519,10 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
    */
   private async fetchPrecomputedAgg(): Promise<boolean> {
     try {
-      const response = await fetch(PRECOMPUTED_AGG_URL);
+      const [response, prevResponse] = await Promise.all([
+        fetch(PRECOMPUTED_AGG_URL),
+        fetch(PRECOMPUTED_AGG_PREV_URL).catch(() => null),
+      ]);
       if (!response.ok) {
         return false;
       }
@@ -1416,6 +1541,27 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
           if (name && !this.productNames.has(code)) {
             this.productNames.set(code, name);
           }
+        }
+      }
+      // Cộng thêm tháng trước để đủ kỳ 2 tháng; node chưa có (chờ lượt đồng
+      // bộ kế tiếp ghi) thì báo thiếu thay vì lặng lẽ tính thiếu.
+      this.prevDataMissing = true;
+      if (prevResponse && prevResponse.ok) {
+        const prevNode = (await prevResponse.json()) as {
+          month?: string;
+          names?: Record<string, string>;
+          agg?: AggRecord;
+        } | null;
+        if (prevNode && prevNode.month === this.prevMonthKey() && prevNode.agg) {
+          this.mergeAggInto(this.salesAgg, this.hydrateAgg(prevNode.agg));
+          if (prevNode.names) {
+            for (const [code, name] of Object.entries(prevNode.names)) {
+              if (name && !this.productNames.has(code)) {
+                this.productNames.set(code, name);
+              }
+            }
+          }
+          this.prevDataMissing = false;
         }
       }
       if (node.updatedAt) {
@@ -1555,7 +1701,7 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
       }
       const shopAgg = this.salesAgg.get(product.code)?.get(shop.ShopCode);
       const converted = convert(shopAgg?.units ?? new Map<string, number>());
-      const quota = item.shopQuotas?.[shop.ShopCode] ?? item.quota ?? 0;
+      const quota = this.periodQuota(item, shop.ShopCode);
       const employees = shopAgg
         ? [...shopAgg.employees.entries()]
             .map(([name, emp]) => {
@@ -1621,6 +1767,18 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
         throw new Error(`HTTP ${response.status}`);
       }
       const rows = extractRows((await response.json()) as unknown);
+      try {
+        const prevResponse = await fetch(
+          `https://thao-uph-default-rtdb.asia-southeast1.firebasedatabase.app/shops/${calc.shopCode}/upharma_data/sales_report_prev.json`,
+          { cache: "no-store" },
+        );
+        const prevJson = prevResponse.ok ? ((await prevResponse.json()) as { month?: string } | null) : null;
+        if (prevJson && prevJson.month === this.prevMonthKey()) {
+          rows.push(...extractRows(prevJson));
+        }
+      } catch {
+        /* Thiếu node tháng trước thì danh sách chỉ gồm tháng hiện tại. */
+      }
       const lines: InvoiceLineView[] = [];
       let total = 0;
       for (const row of rows) {
@@ -1708,7 +1866,7 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
       const byShop = this.salesAgg.get(item.code);
       const shopViews: ShopView[] = [];
       for (const shop of this.shops) {
-        const quota = item.shopQuotas?.[shop.ShopCode] ?? item.quota ?? 0;
+        const quota = this.periodQuota(item, shop.ShopCode);
         const shopAgg = byShop?.get(shop.ShopCode);
         const qty = shopAgg ? this.convertedQty(shopAgg.units, item) : 0;
         const employees: EmpView[] = [...(shopAgg?.employees.entries() || [])]
@@ -1879,23 +2037,16 @@ export class SalesVolumeComponent implements OnInit, OnDestroy {
 
   // ── Tab Tổng quan: dự kiến cuối tháng + nhịp cần bán mỗi ngày ──────────
 
-  monthTotalDays(): number {
-    const now = new Date();
-    return new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-  }
-
-  monthElapsedDays(): number {
-    return new Date().getDate();
-  }
-
+  /** Số ngày còn lại của tháng hiện tại (tháng trước đã kết thúc). */
   monthRemainingDays(): number {
-    return this.monthTotalDays() - this.monthElapsedDays();
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate() - now.getDate();
   }
 
-  /** Dự kiến bán được tới cuối tháng nếu giữ nguyên nhịp bán từ đầu tháng. */
+  /** Dự kiến bán được tới cuối kỳ nếu giữ nguyên nhịp bán từ đầu kỳ 2 tháng. */
   projectedQty(product: ProductView): number {
-    const elapsed = Math.max(1, this.monthElapsedDays());
-    return (product.totalQty * this.monthTotalDays()) / elapsed;
+    const elapsed = Math.max(1, this.periodElapsedDays);
+    return (product.totalQty * this.periodTotalDays) / elapsed;
   }
 
   projectedPct(product: ProductView): number | null {
